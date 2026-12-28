@@ -553,6 +553,100 @@ def update_world(data):
     return data
 
 
+# ---- Flights ----
+FLIGHTS_API = "https://aerodatabox.p.rapidapi.com/flights/airports/iata/"
+CITIES = {
+    "IST": "إسطنبول", "SAW": "إسطنبول، صبيحة", "ESB": "أنقرة", "ADB": "إزمير", "AYT": "أنطاليا", "GZT": "غازي عنتاب",
+    "TUN": "تونس", "SFA": "صفاقس", "MIR": "المنستير", "DJE": "جربة", "NBE": "النفيضة", "TOE": "توزر",
+    "CAI": "القاهرة", "SPX": "القاهرة، سفنكس", "HBE": "الإسكندرية", "ALY": "الإسكندرية", "ASW": "أسوان", "SSH": "شرم الشيخ",
+    "AMM": "عمّان", "BEY": "بيروت", "DAM": "دمشق", "ALP": "حلب", "BGW": "بغداد", "KWI": "الكويت", "DOH": "الدوحة",
+    "DXB": "دبي", "DWC": "دبي", "SHJ": "الشارقة", "AUH": "أبوظبي", "JED": "جدة", "MED": "المدينة المنورة", "RUH": "الرياض",
+    "ALG": "الجزائر", "CMN": "الدار البيضاء", "KRT": "الخرطوم", "PZU": "بورتسودان", "NIM": "نيامي", "NDJ": "نجامينا",
+    "KAN": "كانو", "LOS": "لاغوس", "ACC": "أكرا", "DKR": "داكار", "BKO": "باماكو", "OUA": "واغادوغو", "NBO": "نيروبي",
+    "MLA": "مالطا", "FCO": "روما", "CIA": "روما", "MXP": "ميلانو", "ATH": "أثينا", "LCA": "لارنكا", "MAD": "مدريد", "BCN": "برشلونة",
+    "CDG": "باريس", "ORY": "باريس", "LYS": "ليون", "MRS": "مرسيليا", "LHR": "لندن", "LGW": "لندن", "STN": "لندن", "MAN": "مانشستر",
+    "FRA": "فرانكفورت", "DUS": "دوسلدورف", "MUC": "ميونخ", "BER": "برلين", "BRU": "بروكسل", "AMS": "أمستردام", "VIE": "فيينا",
+    "BEN": "بنغازي", "SEB": "سبها", "MRA": "مصراتة", "LAQ": "البيضاء", "TOB": "طبرق", "GHT": "غات", "AKF": "الكفرة", "UBR": "أوباري",
+}
+AIRLINES = {
+    "LN": "الخطوط الليبية", "8U": "الأفريقية", "UZ": "البراق", "YL": "الأجنحة الليبية", "YI": "أويا", "BM": "ميدسكاي",
+    "NB": "برنيق", "NJ": "غدامس", "FQ": "كراون", "MS": "مصر للطيران", "SM": "إير كايرو", "NP": "النيل للطيران",
+    "TK": "الخطوط التركية", "PC": "بيغاسوس", "VF": "إيه جيت", "TU": "الخطوط التونسية", "BJ": "نوفيل إير", "RJ": "الملكية الأردنية",
+    "XY": "طيران ناس", "SV": "الخطوط السعودية", "QR": "القطرية", "FZ": "فلاي دبي", "EK": "طيران الإمارات", "G9": "العربية للطيران",
+    "KM": "مالطا للطيران", "AH": "الخطوط الجزائرية", "AT": "الخطوط المغربية",
+}
+
+
+def flight_list(rows):
+    """One line for each aircraft: a flight sold under several numbers keeps its own airline's number."""
+    found, unknown = {}, set()
+    for row in rows or []:
+        move = row.get("movement") or row.get("departure") or row.get("arrival") or {}
+        airport, plan = move.get("airport") or {}, (move.get("scheduledTime") or {}).get("utc")
+        code = airport.get("iata") or airport.get("icao")
+        if not plan or not code or row.get("isCargo"):
+            continue
+        time_of = lambda text: int(datetime.strptime(text[:16].replace("T", " "), "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc).timestamp() * 1000)
+        new = (move.get("revisedTime") or {}).get("utc")
+        number = " ".join((row.get("number") or "").split())
+        airline = (row.get("airline") or {}).get("iata") or number.split(" ")[0]
+        if code not in CITIES:
+            unknown.add(f"{code} {airport.get('name')}")
+        if airline not in AIRLINES:
+            unknown.add(f"{airline} {(row.get('airline') or {}).get('name')}")
+        item = {
+            "at": time_of(plan), "new": time_of(new) if new else None, "number": number, "airline": AIRLINES.get(airline),
+            "code": code, "city": CITIES.get(code) or airport.get("name"), "status": row.get("status"),
+            "libya": code in ("BEN", "SEB", "MRA", "LAQ", "TOB", "GHT", "AKF", "UBR", "TIP", "MJI") or str(airport.get("icao")).startswith("HL"),
+        }
+        rank = (row.get("codeshareStatus") != "IsCodeshared", item["airline"] is not None)
+        key = (item["at"], code)
+        if key not in found or rank > found[key][0] or (rank == found[key][0] and rank[1] and item["airline"] != found[key][1]["airline"]):
+            if key in found and rank == found[key][0]:
+                key = (item["at"], code, airline)  # two airlines really leaving at the same minute
+            found[key] = (rank, item)
+    return sorted((item for _, item in found.values()), key=lambda f: f["at"]), unknown
+
+
+def update_flights(old, key):
+    """Mitiga about every 6 hours and Tripoli International once a day: the free plan allows about 200 questions a month."""
+    now = time.time()
+    head = {"X-RapidAPI-Key": key, "X-RapidAPI-Host": "aerodatabox.p.rapidapi.com"}
+    data = {**old}
+
+    def ask(airport):
+        local = datetime.now(timezone.utc) + timedelta(hours=1)  # an hour ago in Tripoli
+        first, last = (t.strftime("%Y-%m-%dT%H:%M") for t in (local, local + timedelta(hours=12)))
+        raw = read_address(f"{FLIGHTS_API}{airport}/{first}/{last}?withLeg=false&direction=Both&withCancelled=true"
+                           "&withCodeshared=true&withCargo=false&withPrivate=false&withLocation=false", head)
+        answer = json.loads(raw) if raw.strip() else {}
+        out, unknown = {}, set()
+        for side in ("departures", "arrivals"):
+            out[side], names = flight_list(answer.get(side))
+            unknown |= names
+            print(f"  {airport} {side}: {len(out[side])}")
+            for f in out[side]:
+                print("    " + time.strftime("%d %H:%M", time.gmtime(f["at"] / 1000 + 7200)), f["number"], f["code"], f["status"])
+        if unknown:
+            print("  No Arabic name yet for: " + ", ".join(sorted(unknown)))
+        return {**out, "saved": int(now * 1000), "unknown": sorted(unknown)}
+
+    for airport, hours in (("MJI", 5.5), ("TIP", 23)):
+        if now - data.get(f"asked_{airport}", 0) < hours * 3600:
+            print(f"  {airport}: not yet time to ask again")
+            continue
+        data[f"asked_{airport}"] = now
+        try:
+            data[airport] = ask(airport)
+            data.pop(f"problem_{airport}", None)
+        except Exception as error:
+            data[f"asked_{airport}"] = now - (hours - 1.5) * 3600  # try again sooner
+            data[f"problem_{airport}"] = f"{type(error).__name__} {str(error)[-160:]}".replace(key, "***")
+            print("  Problem: " + data[f"problem_{airport}"])
+        time.sleep(1.5)  # one question a second at most
+    return data
+
+
 def main():
     try:
         data = json.loads(DATA.read_text(encoding="utf-8"))
@@ -577,6 +671,11 @@ def main():
         print("football\n  No FOOTBALL_KEY secret yet, so the football will not show.")
     section("news", update_news)
     section("world_prices", lambda: update_world(data.get("world_prices", {})))
+    key = os.environ.get("FLIGHTS_KEY", "").strip()
+    if key:
+        section("flights", lambda: update_flights(data.get("flights") or {}, key))
+    else:
+        print("flights\n  No FLIGHTS_KEY yet, so no flights.")
     section("dinar", lambda: dinar(data.get("dinar") or {}))
     section("stocks", stocks)
     data["updated"] = int(time.time() * 1000)
