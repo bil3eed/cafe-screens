@@ -29,6 +29,7 @@ jobs:
         env:
           FOOTBALL_KEY: ${{ secrets.FOOTBALL_KEY }}
           FULUS_KEY: ${{ secrets.FULUS_KEY }}
+          FLIGHTS_KEY: ${{ secrets.FLIGHTS_KEY }}
       - name: Save data.json
         run: |
           git config user.name "github-actions[bot]"
