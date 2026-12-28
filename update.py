@@ -382,15 +382,120 @@ def number(value, thousands=False):
         return None
 
 
-def dinar():
+MONEY = {"usd": r"دولار\w*\s+ال?امريكي", "eur": r"يورو", "gbp": r"سترليني"}
+
+
+def rates_in_page(raw):
+    """The official rates in a page of the Central Bank: the middle between the buying and selling rate."""
+    text = re.sub(r"(?is)<(script|style)\b.*?</\1>", " ", raw.decode("utf-8", "ignore"))
+    text = simple(" ".join(html.unescape(re.sub(r"<[^>]+>", " ", text)).split()))
+    text = text.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩٫", "0123456789."))
     rates = {}
+    for money, words in MONEY.items():
+        for found in re.finditer(words, text):
+            near = [float(n) for n in re.findall(r"(?<![\d.])\d{1,2}\.\d{2,5}(?![\d.])", text[found.end():found.end() + 160])][:3]
+            if len(near) == 3 and max(near) / min(near) > 1.02:
+                near = near[:2]  # the third number belongs to the next currency
+            if len(near) >= 2 and max(near) / min(near) < 1.02:
+                rates[money] = round((max(near) + min(near)) / 2, 4)
+                break
+    if len(rates) < 3:
+        raise ValueError(f"found only {list(rates) or 'no rates'} in the page")
+    days = []
+    for y, m, d in re.findall(r"(20\d\d)-(\d\d)-(\d\d)", text):
+        days.append((int(y), int(m), int(d)))
+    months = [simple(m) for m in "يناير فبراير مارس أبريل مايو يونيو يوليو أغسطس سبتمبر أكتوبر نوفمبر ديسمبر".split()]
+    for d, m, y in re.findall(r"ليوم\s*:?\s*(\d{1,2})\s+(\w+)\s*[,،]?\s*(20\d\d)", text):
+        if m in months:
+            days.append((int(y), months.index(m) + 1, int(d)))
+    return rates, days
+
+
+def recent(day):
+    """The bank publishes no rates at the weekend or on holidays, so a few days are allowed."""
+    when = datetime(*day, tzinfo=timezone.utc).timestamp()
+    return -2 * 86400 < time.time() - when < 6 * 86400
+
+
+def official_rates():
+    problems = []
+    for address in ("https://cbl.gov.ly/currency-exchange-rates/", "https://cbl.gov.ly/"):
+        try:
+            rates, days = rates_in_page(read_address(address))
+            if not days or not recent(max(days)):
+                raise ValueError(f"no recent date in the page {days[:1]}")
+            print(f"  Official, from {address}: {rates}")
+            return rates
+        except Exception as error:
+            problems.append(f"{address}: {str(error)[-120:]}")
+    try:  # a free service that repeats the Central Bank's rates
+        rates = {}
+        for money in MONEY:
+            answer = fetch(f"https://allratestoday.com/api/open/central-bank/cbl?source={money.upper()}&target=LYD")
+            if not recent(tuple(map(int, answer["rate_date"][:10].split("-")))):
+                raise ValueError(f"old rate from {answer['rate_date']}")
+            rates[money] = float(answer["rate"])
+        print(f"  Official, from allratestoday.com: {rates}")
+        return rates
+    except Exception as error:
+        problems.append(f"allratestoday.com: {type(error).__name__} {str(error)[-120:]}")
+    for problem in problems:
+        print("  Problem with " + problem)
+    return {}
+
+
+def parallel_dollar(old, official):
+    """One question a day, which is what the free Fulus plan allows. Asked from 14:00 Tripoli time."""
+    key = os.environ.get("FULUS_KEY", "").strip()
+    now = datetime.now(timezone.utc) + timedelta(hours=2)
+    today = now.strftime("%Y-%m-%d")
+    if not key or old.get("asked") == today or (now.hour < 14 and old.get("rate")):
+        return old
+    old = {**old, "asked": today}
+    try:
+        answer = fetch("https://fulus.ly/api/v1/rates/current", {"Authorization": f"Bearer {key}", "Accept": "application/json"})
+        print("  Fulus answered: " + json.dumps(answer, ensure_ascii=False)[:500])
+        found = answer.get("data", answer)
+        found = [r for r in (found if isinstance(found, list) else [found]) if str(r.get("currency", "USD")).upper() == "USD"]
+        found.sort(key=lambda r: "cash" not in json.dumps(r).lower())
+        rate = float(found[0]["rate"])
+        at = datetime.fromisoformat(found[0]["timestamp"].replace("Z", "+00:00"))
+        at = int((at if at.tzinfo else at.replace(tzinfo=timezone.utc)).timestamp() * 1000)
+        if official and not official * .9 < rate < official * 4:
+            raise ValueError(f"{rate} does not look like a parallel rate")
+        if old.get("rate") and at - old["at"] < 5 * 864e5 and abs(rate / old["rate"] - 1) > .2:
+            raise ValueError(f"{rate} is too far from the last rate, {old['rate']}. Type it in rates.txt if it is right")
+        return {**old, "rate": rate, "at": at}
+    except Exception as error:
+        print(f"  Problem with Fulus: {type(error).__name__} {str(error)[-200:]}")
+        return old
+
+
+def dinar(old):
+    now, day = int(time.time() * 1000), 864e5
+    rates = {money: {"official": rate} for money, rate in official_rates().items()}
+    times = {"official": now} if rates else {}
+    typed, typed_at = {}, 0
     for name, value in lines_of(RATES_FILE):
         name, value = simple(name), number(value)
         kind = "official" if "رسمي" in name else "parallel" if "مواز" in name else None
         money = next((c for w, c in (("دولار", "usd"), ("يورو", "eur"), ("ليني", "gbp")) if w in name), None)
         if kind and money and value and 0 < value < 1000:
-            rates.setdefault(money, {})[kind] = value
-    return {"rates": rates, "saved": saved_time(RATES_FILE)} if rates else None
+            typed.setdefault(money, {})[kind] = value
+    if typed:
+        typed_at = saved_time(RATES_FILE)
+    if now - typed_at < 1.25 * day:  # typed rates: the parallel ones, and the official ones if the bank's page failed
+        for money, kinds in typed.items():
+            for kind, value in kinds.items():
+                if kind == "parallel" or "official" not in rates.get(money, {}):
+                    rates.setdefault(money, {})[kind] = value
+                    times.setdefault(kind, typed_at)
+    fulus = parallel_dollar(old.get("fulus", {}), rates.get("usd", {}).get("official"))
+    if fulus.get("rate") and now - fulus["at"] < 1.25 * day and fulus["at"] > times.get("parallel", 0):
+        rates.setdefault("usd", {})["parallel"] = fulus["rate"]
+        times["parallel"] = fulus["at"]
+    print(f"  {rates}")
+    return {"rates": rates, "times": times, "saved": times.get("parallel") or times.get("official") or 0, "fulus": fulus}
 
 
 def stocks():
@@ -472,7 +577,7 @@ def main():
         print("football\n  No FOOTBALL_KEY secret yet, so the football will not show.")
     section("news", update_news)
     section("world_prices", lambda: update_world(data.get("world_prices", {})))
-    section("dinar", dinar)
+    section("dinar", lambda: dinar(data.get("dinar") or {}))
     section("stocks", stocks)
     data["updated"] = int(time.time() * 1000)
     DATA.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
