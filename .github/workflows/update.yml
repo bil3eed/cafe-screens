@@ -28,6 +28,7 @@ jobs:
         run: python3 -u update.py
         env:
           FOOTBALL_KEY: ${{ secrets.FOOTBALL_KEY }}
+          FULUS_KEY: ${{ secrets.FULUS_KEY }}
       - name: Save data.json
         run: |
           git config user.name "github-actions[bot]"
