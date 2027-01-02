@@ -529,10 +529,72 @@ def dinar(old):
     return {"rates": rates, "times": times, "saved": times.get("parallel") or times.get("official") or 0, "fulus": fulus}
 
 
-LEAGUE_FILE = FOLDER / "libya_league.txt"  # Libyan league, typed by hand
+LEAGUE_FILE = FOLDER / "libya_league.txt"  # the two groups of the Libyan league and where its table stood
+SPORTSDB = "https://www.thesportsdb.com/api/v1/json/123/"  # free service, no key of our own needed
+LIBYAN_LEAGUE = "5245"
+LIBYAN_TEAMS = {
+    "142451": "الأهلي طرابلس", "157642": "البشائر", "145591": "الخمس", "145588": "الصداقة", "145589": "التعاون",
+    "154584": "الأفريقي", "140634": "الأهلي بنغازي", "145590": "الأخضر", "157643": "البطنان", "145587": "الهلال",
+    "154579": "الاتحاد العسكري", "145594": "الاتحاد المصراتي", "142441": "الاتحاد", "145592": "المدينة",
+    "154573": "المجد", "154570": "الملعب الليبي", "139759": "النصر", "157644": "الشرارة", "154575": "الشموع",
+    "145593": "التحدي", "154569": "الوطن", "154572": "الصباح", "145597": "السويحلي", "157645": "بنغازي الجديدة",
+    "145598": "دارنس", "145599": "خليج سرت", "145600": "الأولمبي",
+}
 
 
-def libyan_league():
+def ask_sportsdb(question):
+    """One question every 2.2 seconds: the free service allows 30 a minute."""
+    for wait in (2.2, 40):
+        time.sleep(wait)
+        try:
+            return fetch(SPORTSDB + question)
+        except RuntimeError as error:
+            if "429" not in str(error):
+                raise
+    raise RuntimeError("the service is busy")
+
+
+def libyan_scores(old):
+    """Every match is some team's last or next home match, so asking about each team finds them all."""
+    now, known, asked, failed = time.time() * 1000, dict(old.get("found") or {}), old.get("asked") or 0, 0
+
+    def keep(answer):
+        for e in next((v for v in (answer or {}).values() if isinstance(v, list)), []):
+            home, away = LIBYAN_TEAMS.get(str(e.get("idHomeTeam"))), LIBYAN_TEAMS.get(str(e.get("idAwayTeam")))
+            if str(e.get("idLeague")) != LIBYAN_LEAGUE or not home or not away or not e.get("dateEvent"):
+                continue
+            clock = (e.get("strTime") or "00:00:00")[:5]
+            at = int(datetime.fromisoformat(f"{e['dateEvent']}T{clock}:00+00:00").timestamp() * 1000)
+            h, a = e.get("intHomeScore"), e.get("intAwayScore")
+            over = h not in (None, "") and a not in (None, "") and now > at + 105 * 6e4
+            known[str(e["idEvent"])] = {"at": at, "home": home, "away": away, "h": int(h) if over else None, "a": int(a) if over else None,
+                                        "off": str(e.get("strPostponed") or "").lower() == "yes"}
+
+    if now - asked > 5 * 36e5:
+        questions = [f"{q}.php?id={team}" for team in LIBYAN_TEAMS for q in ("eventslast", "eventsnext")]
+        asked = now
+    else:
+        questions = []
+    tried = set(known)
+    for q in questions:
+        try:
+            keep(ask_sportsdb(q))
+        except Exception as error:
+            failed += 1
+            print(f"  {q}: {error}")
+            if failed >= 4:
+                asked = old.get("asked") or 0  # try again at the next run
+                break
+    late = [i for i in tried if known[i]["h"] is None and now - 21 * 864e5 < known[i]["at"] < now - 105 * 6e4]
+    for i in late[:20] if failed < 4 else []:
+        try:
+            keep(ask_sportsdb(f"lookupevent.php?id={i}"))
+        except Exception as error:
+            print(f"  match {i}: {error}")
+    return known, int(asked)
+
+
+def libyan_league(old):
     """Matches and the two groups. Results after the date of the table are added to it here."""
     zone = timezone(timedelta(hours=2))
     matches, tables, group, until = [], {}, None, None
@@ -559,6 +621,26 @@ def libyan_league():
                 group.append([name, played, difference, points])
         except (ValueError, AttributeError, TypeError):
             print(f"  Line not understood: {name} = {value}")
+    # what the service knows goes over the file; a score typed in the file stays as typed
+    found, asked = libyan_scores(old)
+    typed = {(m["home"], m["away"]): m for m in matches}
+    crowd = {}
+    for m in found.values():
+        if m["h"] is None:
+            crowd[m["at"]] = crowd.get(m["at"], 0) + 1
+    for m in sorted(found.values(), key=lambda m: m["h"] is not None):
+        mine, done = typed.get((m["home"], m["away"])), m["h"] is not None
+        if mine and mine["status"] == "FINISHED" and mine["h"] is not None:
+            continue
+        # matches without a fixed time are all given the same one, so those wait until their real time is known
+        if not done and (m["off"] or crowd[m["at"]] >= 3 or m["at"] > time.time() * 1000 + 12 * 864e5):
+            continue
+        new = {"league": "LY", "at": m["at"], "status": "FINISHED" if done else "TIMED", "home": m["home"], "away": m["away"], "h": m["h"], "a": m["a"]}
+        if mine:
+            mine.update(new)
+        else:
+            matches.append(new)
+            typed[(m["home"], m["away"])] = new
     rows, last = {r[0]: r for t in tables.values() for r in t}, until or 0
     for m in matches:
         if m["status"] != "FINISHED":
@@ -578,8 +660,8 @@ def libyan_league():
     if unknown:
         print("  Not in the table, check the spelling: " + ", ".join(sorted(unknown)))
     now = time.time() * 1000
-    print(f"  {len(matches)} matches, {len(tables)} groups")
-    return {"saved": last, "matches": [m for m in matches if now - 9 * 864e5 < m["at"] < now + 45 * 864e5], "tables": tables}
+    print(f"  {len(matches)} matches, {len(tables)} groups, {sum(m['h'] is not None for m in found.values())} scores from TheSportsDB")
+    return {"saved": last, "found": found, "asked": asked, "matches": [m for m in matches if now - 9 * 864e5 < m["at"] < now + 45 * 864e5], "tables": tables}
 
 
 def stocks():
@@ -753,7 +835,7 @@ def main():
         section("football", lambda: update_football(key))
     else:
         print("football\n  No FOOTBALL_KEY secret yet, so the football will not show.")
-    section("libyan_league", libyan_league)
+    section("libyan_league", lambda: libyan_league(data.get("libyan_league") or {}))
     section("news", update_news)
     section("world_prices", lambda: update_world(data.get("world_prices", {})))
     key = os.environ.get("FLIGHTS_KEY", "").strip()
