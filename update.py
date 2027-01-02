@@ -230,7 +230,17 @@ TEAMS = {
 missing_names = set()
 
 
+crests = {}   # each team's own crest, as the football service gives it (private trial only)
+
+
 def arabic(team):
+    name = arabic_name(team)
+    if name and str(team.get("crest") or "").startswith("https://crests.football-data.org/"):
+        crests[name] = team["crest"]
+    return name
+
+
+def arabic_name(team):
     both = f"{team.get('name') or ''} | {team.get('shortName') or ''}".replace("\u00f8", "o")
     plain = unicodedata.normalize("NFKD", both).encode("ascii", "ignore").decode().lower()
     for key, name in TEAMS.items():
@@ -271,7 +281,7 @@ def update_football(key):
     if missing_names:
         print("  No Arabic name yet for: " + ", ".join(sorted(missing_names)))
     print(f"  {len(matches)} matches, {len(tables)} tables")
-    return {"saved": int(time.time() * 1000), "matches": matches, "tables": tables}
+    return {"saved": int(time.time() * 1000), "matches": matches, "tables": tables, "crests": crests}
 
 
 # ---- News ----
@@ -498,6 +508,59 @@ def dinar(old):
     return {"rates": rates, "times": times, "saved": times.get("parallel") or times.get("official") or 0, "fulus": fulus}
 
 
+LEAGUE_FILE = FOLDER / "libya_league.txt"  # Libyan league, typed by hand
+
+
+def libyan_league():
+    """Matches and the two groups. Results after the date of the table are added to it here."""
+    zone = timezone(timedelta(hours=2))
+    matches, tables, group, until = [], {}, None, None
+    for name, value in lines_of(LEAGUE_FILE):
+        plain, found = simple(name), re.search(r"(\d{1,2})/(\d{1,2})/(\d{4})(?:\s+(\d{1,2}):(\d{2}))?", value)
+        try:
+            if plain.startswith("مبارا"):
+                day, month, year, hour, minute = (int(x or 0) for x in found.groups())
+                teams = [re.fullmatch(r"(.*?)\s*(\d{1,2})?", x.strip()).groups() for x in value.split("|")[1:3]]
+                (home, h), (away, a) = teams
+                if not home or not away:
+                    raise ValueError
+                done = h is not None and a is not None
+                matches.append({"league": "LY", "at": int(datetime(year, month, day, hour, minute, tzinfo=zone).timestamp() * 1000),
+                                "status": "FINISHED" if done else "TIMED", "home": home, "away": away,
+                                "h": int(h) if done else None, "a": int(a) if done else None})
+            elif plain.startswith("الترتيب"):
+                day, month, year = (int(x) for x in found.groups()[:3])
+                until = int(datetime(year, month, day, 23, 59, tzinfo=zone).timestamp() * 1000)
+            elif plain.startswith("المجموعه"):
+                group = tables.setdefault(value, [])
+            elif group is not None:
+                played, difference, points = (int(x) for x in value.split("|"))
+                group.append([name, played, difference, points])
+        except (ValueError, AttributeError, TypeError):
+            print(f"  Line not understood: {name} = {value}")
+    rows, last = {r[0]: r for t in tables.values() for r in t}, until or 0
+    for m in matches:
+        if m["status"] != "FINISHED":
+            continue
+        for team, scored, let_in in ((m["home"], m["h"], m["a"]), (m["away"], m["a"], m["h"])):
+            if until and m["at"] > until and team in rows:
+                r = rows[team]
+                r[1] += 1
+                r[2] += scored - let_in
+                r[3] += 3 if scored > let_in else 1 if scored == let_in else 0
+        last = max(last, m["at"])
+    for t in tables.values():
+        t.sort(key=lambda r: (-r[3], -r[2]))
+    for m in matches:
+        m["group"] = next((g for g, t in tables.items() if any(r[0] == m["home"] for r in t)), None)
+    unknown = {x for m in matches for x in (m["home"], m["away"])} - set(rows)
+    if unknown:
+        print("  Not in the table, check the spelling: " + ", ".join(sorted(unknown)))
+    now = time.time() * 1000
+    print(f"  {len(matches)} matches, {len(tables)} groups")
+    return {"saved": last, "matches": [m for m in matches if now - 9 * 864e5 < m["at"] < now + 45 * 864e5], "tables": tables}
+
+
 def stocks():
     out = {"date": None, "index": None, "change": None, "shares": []}
     for name, value in lines_of(STOCKS_FILE):
@@ -669,6 +732,7 @@ def main():
         section("football", lambda: update_football(key))
     else:
         print("football\n  No FOOTBALL_KEY secret yet, so the football will not show.")
+    section("libyan_league", libyan_league)
     section("news", update_news)
     section("world_prices", lambda: update_world(data.get("world_prices", {})))
     key = os.environ.get("FLIGHTS_KEY", "").strip()
