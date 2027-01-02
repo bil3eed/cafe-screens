@@ -37,7 +37,7 @@ WORLD = [  # up to 8
     ("بكين", 39.9042, 116.4074),
     ("طوكيو", 35.6762, 139.6503),
 ]
-FOOTBALL = ["CL", "PD", "PL"]  # Champions League, Spain, England. Also: SA Italy, BL1 Germany, FL1 France
+FOOTBALL = ["CL", "PD", "PL", "SA"]  # Champions League, Spain, England, Italy. Also: BL1 Germany, FL1 France
 NEWS = [("ليبيا الأحرار", "https://libyaalahrar.tv/feed")]
 HIDE_DISTRESSING = True  # True: hold back headlines about deaths and violence
 # ---------------------------------
@@ -200,6 +200,27 @@ TEAMS = {
     "juventus": "يوفنتوس",
     "milan": "ميلان",
     "atalanta": "أتالانتا",
+    "lazio": "لاتسيو",
+    "fiorentina": "فيورنتينا",
+    "bologna": "بولونيا",
+    "torino": "تورينو",
+    "udinese": "أودينيزي",
+    "genoa": "جنوى",
+    "cagliari": "كالياري",
+    "lecce": "ليتشي",
+    "parma": "بارما",
+    "sassuolo": "ساسولو",
+    "venezia": "فينيسيا",
+    "frosinone": "فروزينوني",
+    "monza": "مونزا",
+    "verona": "هيلاس فيرونا",
+    "pisa": "بيزا",
+    "cremonese": "كريمونيزي",
+    "palermo": "باليرمو",
+    "sampdoria": "سامبدوريا",
+    "empoli": "إمبولي",
+    "spezia": "سبيزيا",
+    "bari": "باري",
     "bayern": "بايرن ميونخ",
     "dortmund": "بوروسيا دورتموند",
     "leipzig": "لايبزيغ",
